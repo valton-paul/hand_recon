@@ -1,0 +1,30 @@
+x-base: &base
+  build:
+    context: .
+    args:
+      UID: ${HOST_UID:-1000}
+      GID: ${HOST_GID:-1000}
+  image: tp2-gestes
+  volumes:
+    - .:/workspace          # dossier du projet partagé avec l'hôte
+  working_dir: /workspace
+  stdin_open: true
+  tty: true
+
+services:
+  # Environnement de travail : docker compose run --rm tp
+  tp:
+    <<: *base
+
+  # Même chose + webcam et affichage, pour src/demo.py
+  # (sur l'hôte, une fois par session : xhost +local:docker)
+  tp-webcam:
+    <<: *base
+    devices:
+      - /dev/video0:/dev/video0
+    environment:
+      - DISPLAY=${DISPLAY:-:0}
+      - QT_X11_NO_MITSHM=1
+    volumes:
+      - .:/workspace
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro

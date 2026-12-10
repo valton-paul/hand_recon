@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+dataset/
+features/
+models/hand_landmarker.task
+outputs/debug/
+.cache/
