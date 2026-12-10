@@ -196,3 +196,133 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 # puis les mêmes commandes python src/... que ci-dessus
 ```
+
+# Explications détaillé du fonctionnement du projet
+
+Voici le fonctionnement complet, de la photo jusqu'à la prédiction, puis le rôle des données train, validation et test.
+
+# Vue d'ensemble
+
+```
+photo ──► [1] MediaPipe ──► 21 points ──► [2] 96 paramètres ──► [3] classifieur ──► « pierre 99 % »
+          (déjà entraîné      (x, y, z)      (calculés par           (entraîné par
+           par Google)                        nos formules)           nous)
+```
+
+Le projet n'apprend qu'une seule chose : l'étape 3. Les étapes 1 et 2 transforment une photo en une liste de nombres qui décrivent la main.
+
+# Étape 1 : trouver la main (MediaPipe)
+
+## Pourquoi ne pas donner la photo entière au modèle ?
+Sur les photos HaGRID, la main occupe environ 1 % de l'image. Le reste, c'est la personne, le mur, les meubles. Un modèle entraîné sur l'image entière risque d'apprendre le décor plutôt que le geste. Il faut donc d'abord isoler la main.
+
+## Ce que fait MediaPipe
+MediaPipe Hand Landmarker est un modèle de Google, déjà entraîné sur des millions de mains. On l'utilise tel quel, sans le réentraîner. Il travaille en deux temps :
+1. **Détecteur de paume** : il trouve où se trouve la main dans l'image.
+2. **Modèle de points** : il zoome sur la main et place **21 points**, un pour le poignet et quatre par doigt (base, deux articulations, bout du doigt).
+
+```
+        8   12  16  20        ← bouts des doigts
+        7   11  15  19
+        6   10  14  18
+   4    5    9  13  17        ← bases des doigts
+    3
+     2
+      1
+         0                    ← poignet
+```
+
+Chaque point a des coordonnées x et y dans l'image, plus une profondeur z estimée.
+
+## Les prétraitements ajoutés (dans `hand_features.py`)
+- **Redimensionnement à 1280 px** : les photos font jusqu'à 1920 px, et les réduire accélère le traitement sans perte utile.
+- **Conversion BGR → RGB** : OpenCV lit les couleurs dans l'ordre bleu-vert-rouge, alors que MediaPipe attend rouge-vert-bleu.
+- **Recherche en 3×3 fenêtres** : le détecteur réduit l'image en interne. Une main toute petite peut alors disparaître. Si aucune main n'est trouvée sur l'image entière, on la découpe en 9 morceaux qui se chevauchent et on cherche dans chacun, ce qui revient à zoomer. C'est ce qui donne le taux de détection de 99,6 %.
+- **Choix de la main levée** : s'il y a deux mains, on garde la plus haute dans l'image. Dans HaGRID, la main qui fait le geste est levée.
+
+C'est l'étape lente, d'où un script à part (`extract_features.py`) qui enregistre les points une fois pour toutes dans `features/*.npz`.
+
+# Étape 2 : transformer les points en paramètres
+
+Les 21 points bruts ne suffisent pas, parce qu'ils dépendent de choses sans rapport avec le geste :
+- la **position** de la main dans la photo ;
+- sa **taille**, selon que la personne est près ou loin de l'appareil ;
+- la **main** utilisée : gauche ou droite.
+
+La fonction `landmarks_to_features()` les **normalise** d'abord :
+1. **Main gauche → main droite** : on retourne horizontalement les mains gauches, pour qu'un « ciseaux » de la main gauche ressemble à un « ciseaux » de la main droite.
+2. **Origine au poignet** : on soustrait la position du poignet. La main est alors au même endroit, qu'elle soit en haut à gauche ou en bas à droite de la photo.
+3. **Mise à l'échelle** : on divise par la distance entre le poignet et la base du majeur, c'est-à-dire la taille de la paume. Une main proche et une main lointaine ont alors la même taille.
+
+Elle calcule ensuite des **paramètres qui ont un sens** pour distinguer les gestes :
+
+| Paramètres | Nombre | Ce qu'ils mesurent | Gestes qu'ils séparent |
+|---|---|---|---|
+| Coordonnées x, y | 40 | La forme générale de la main | Tous |
+| Profondeur z | 20 | Les doigts vers l'avant ou vers l'arrière | Poing de face ou de profil |
+| Extension | 5 | Distance du bout de chaque doigt au poignet, divisée par celle de sa base : plus de 1 = doigt tendu | Pierre (tous pliés) / feuille (tous tendus) / ciseaux (2 tendus) |
+| Flexion | 15 | L'angle de chaque articulation | Même idée, plus finement |
+| Écartement | 4 | L'angle entre deux doigts voisins | **Feuille** (doigts écartés) / **stop** (doigts serrés) |
+| Distances entre bouts | 10 | L'écart entre les bouts des doigts deux à deux | Ciseaux (index et majeur écartés) |
+| Orientation | 2 | La direction de la main dans l'image | **Pouce** (main de côté) / pierre (main de face) |
+
+Au total, **96 nombres par image**. C'est la partie « paramètres à extraire » du sujet.
+
+# Étape 3 : le classifieur (ce qu'on entraîne)
+
+Chaque image est maintenant une ligne de 96 nombres avec son étiquette (`fist`, `palm`…). Le classifieur doit apprendre la règle qui passe des 96 nombres au geste.
+
+## Mise à l'échelle des paramètres (`StandardScaler`)
+Les paramètres n'ont pas la même échelle : les angles vont de 0 à 3,14, alors que les distances peuvent dépasser 2. On ramène chacun à une moyenne de 0 et un écart-type de 1, pour qu'aucun ne pèse plus lourd juste à cause de son unité.
+
+## Les 4 modèles comparés
+
+| Modèle | Principe |
+|---|---|
+| **k-NN** (k plus proches voisins) | Il ne fait aucun calcul à l'avance. Pour une nouvelle main, il cherche les k mains d'entraînement les plus ressemblantes et vote. |
+| **SVM RBF** | Il trace des frontières courbes entre les classes, aussi éloignées que possible des exemples. |
+| **Forêt aléatoire** | 400 arbres de décision du type « si l'index est tendu et le majeur aussi, alors… ». Chaque arbre vote. |
+| **MLP** (réseau de neurones) | 96 entrées, une couche cachée de 128 neurones, puis une sortie par classe. Il ajuste ses poids petit à petit pour réduire ses erreurs. |
+
+Chaque modèle a des **hyperparamètres**, des réglages choisis par nous et non appris : le nombre de voisins k, la taille du réseau, etc. Le script essaie plusieurs combinaisons (`GridSearchCV`) et garde la meilleure.
+
+# Train, validation et test
+
+C'est le point le plus important pour évaluer honnêtement un modèle. Les 800 images de chaque classe sont réparties en trois groupes **sans recouvrement** :
+
+| Jeu | Images par classe | Rôle | Analogie |
+|---|---|---|---|
+| **train** (entraînement) | 608 | Le modèle **apprend** dessus : il voit les images et leurs étiquettes | Le cours et les exercices corrigés |
+| **validation** | 72 | On **choisit** les réglages et le modèle | Les examens blancs |
+| **test** | 120 | On donne la **note finale**, une seule fois, à la fin | L'examen final |
+
+## Pourquoi ne pas tout mettre dans l'entraînement ?
+Un modèle peut **apprendre par cœur**. Le k-NN, par exemple, retrouve toujours parfaitement une image qu'il a déjà vue. On appelle ça le **surapprentissage** (*overfitting*). Mesurer la précision sur les images d'entraînement donnerait un score proche de 100 % qui ne veut rien dire.
+
+C'est pour ça que la démo sur une image de `train/` tout à l'heure n'était pas un vrai test : le modèle l'avait déjà vue.
+
+## Pourquoi un jeu de validation **et** un jeu de test ?
+- On essaie des dizaines de réglages et 4 modèles, et on garde celui qui réussit le mieux sur la validation. En choisissant ainsi, on adapte un peu le modèle à ces 72 images : son score de validation devient légèrement optimiste.
+- Le jeu de test n'a servi à **aucune décision**. Son score est donc une estimation honnête de ce que donnera le modèle sur des photos qu'il n'a jamais vues.
+
+C'est pour ça que le script garde le **MLP** (meilleur en validation, 98,2 %) et non le SVM, alors que le SVM fait un peu mieux sur le test (98,5 % contre 97,8 %). Choisir d'après le test reviendrait à regarder le corrigé de l'examen avant de rendre sa copie.
+
+## Ce que fait `train.py`, concrètement
+1. Pour chaque modèle et chaque combinaison de réglages : il entraîne sur **train**, puis mesure la précision sur **validation**.
+2. Il garde les meilleurs réglages de chaque modèle et **réentraîne** ce modèle sur train + validation. Une fois les choix faits, plus d'exemples donnent un meilleur modèle.
+3. Il évalue chaque modèle **une fois** sur **test**.
+4. Il enregistre dans `models/gesture_classifier.joblib` le modèle qui avait le meilleur score de **validation**.
+
+## Les deux scores de test
+- **Main détectée** : la précision du classifieur seul, sur les images où MediaPipe a trouvé une main.
+- **Bout en bout** : la précision sur toutes les images, une main non trouvée comptant comme une erreur. C'est ce que vivrait un vrai utilisateur.
+
+La matrice de confusion (`outputs/confusion_mlp.png`) montre en plus **quels gestes sont confondus entre eux**. Chaque ligne est le vrai geste et chaque colonne le geste prédit. Le plus souvent, ce sont feuille et stop, puisqu'ils ne diffèrent que par l'écartement des doigts.
+
+# Résumé du parcours d'une photo dans la démo
+
+1. La photo est réduite à 1280 px et convertie en RGB.
+2. MediaPipe trouve la main et place 21 points.
+3. Les points sont normalisés (main droite, origine au poignet, taille de la paume), puis transformés en 96 paramètres.
+4. Le `StandardScaler` met ces 96 paramètres à l'échelle, avec les moyennes calculées pendant l'entraînement.
+5. Le MLP calcule une probabilité pour chaque classe, et la plus forte est affichée : « pierre 99 % ».
