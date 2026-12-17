@@ -21,6 +21,9 @@ CLASSES = {
     "stop": "stop",
     "like": "pouce",
     "middle_finger": "middle_finger",
+    "one": "un",
+    "two_up": "deux",
+    "three": "trois",
     "no_gesture": "aucun geste",
 }
 CLASS_NAMES = list(CLASSES)             # ordre fixe des indices de classes

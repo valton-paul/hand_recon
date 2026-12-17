@@ -1,43 +1,43 @@
 {
   "knn": {
     "best_params": {
-      "clf__n_neighbors": 9,
+      "clf__n_neighbors": 5,
       "clf__weights": "uniform"
     },
-    "val_accuracy": 0.9662,
-    "test_accuracy_detected": 0.9713,
-    "test_accuracy_end_to_end": 0.9679
+    "val_accuracy": 0.9555,
+    "test_accuracy_detected": 0.9614,
+    "test_accuracy_end_to_end": 0.9558
   },
   "svm_rbf": {
     "best_params": {
       "clf__estimator__C": 1,
-      "clf__estimator__gamma": 0.003
+      "clf__estimator__gamma": "scale"
     },
-    "val_accuracy": 0.9702,
-    "test_accuracy_detected": 0.9737,
-    "test_accuracy_end_to_end": 0.9702
+    "val_accuracy": 0.9611,
+    "test_accuracy_detected": 0.9681,
+    "test_accuracy_end_to_end": 0.9625
   },
   "random_forest": {
     "best_params": {
       "clf__max_depth": null,
       "clf__min_samples_leaf": 1
     },
-    "val_accuracy": 0.9662,
-    "test_accuracy_detected": 0.9785,
-    "test_accuracy_end_to_end": 0.975
+    "val_accuracy": 0.9611,
+    "test_accuracy_detected": 0.969,
+    "test_accuracy_end_to_end": 0.9633
   },
   "mlp": {
     "best_params": {
-      "clf__alpha": 0.0001,
+      "clf__alpha": 0.01,
       "clf__hidden_layer_sizes": [
-        128,
-        64
+        256,
+        128
       ]
     },
-    "val_accuracy": 0.9742,
-    "test_accuracy_detected": 0.9725,
-    "test_accuracy_end_to_end": 0.969
+    "val_accuracy": 0.9694,
+    "test_accuracy_detected": 0.9715,
+    "test_accuracy_end_to_end": 0.9658
   },
   "best": "mlp",
-  "detection_rate_test": 0.9964
+  "detection_rate_test": 0.9942
 }
